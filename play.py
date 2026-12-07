@@ -39,7 +39,13 @@ from client import (
     place_bomb,
     run_agent,
 )
-from strategy import StrategyWeights, WorldModel, choose_best_move, choose_search_move
+from strategy import (
+    StrategyWeights,
+    WorldModel,
+    choose_best_move,
+    choose_search_move,
+    evaluate_bomb_options,
+)
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -108,6 +114,15 @@ def on_turn(
         max_depth=3,
         time_budget_ms=budget_ms,
     )
+
+    if state.has_bomb and state.placed is None:
+        bomb_decision = evaluate_bomb_options(
+            world,
+            best_move_score=search_res.score,
+        )
+        if bomb_decision.countdown is not None:
+            return place_bomb(bomb_decision.countdown)
+
     if search_res.direction is not None:
         return move(search_res.direction)
 
@@ -115,7 +130,6 @@ def on_turn(
     if best_dir is not None:
         return move(best_dir)
 
-    _ = place_bomb
     legal = safe_legal_moves(state)
     if not legal:
         return move("N")

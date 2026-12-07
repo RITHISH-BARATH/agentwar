@@ -5,8 +5,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from client import BOARD_SIZE, DIR_DELTAS, DIRECTIONS, Coord, Direction
+from client import BOARD_SIZE, CENTRE, DIR_DELTAS, DIRECTIONS, Coord, Direction
 
+from .bombs import active_bomb_danger
 from .evaluation import StrategyWeights
 from .opponent import build_threat_map, estimated_opp_pos
 from .world import WorldModel
@@ -145,17 +146,36 @@ def _evaluate_leaf(
     *,
     seen_mask: int,
     threat_weights: tuple[float, ...],
+    bomb_danger: tuple[float, ...],
+    pickup_idx: int | None,
     weights: StrategyWeights,
 ) -> float:
-    """Fast heuristic leaf evaluation combining territory, mobility, and threat."""
+    """Fast heuristic leaf evaluation combining territory, mobility, threat, and bombs."""
     my_deg = (_NEIGHBOR_MASKS[my_pos] & ~blocked & ~(1 << opp_pos if opp_pos is not None else 0)).bit_count()
     if my_deg == 0:
         return -90_000.0
 
+    bomb_pen = 0.0
+    bd = bomb_danger[my_pos]
+    if bd >= 0.99:
+        bomb_pen = 80_000.0
+    elif bd > 0.0:
+        bomb_pen = 90.0 * bd
+
+    pickup_bonus = 0.0
+    if pickup_idx is not None:
+        if my_pos == pickup_idx:
+            pickup_bonus = 22.0
+        else:
+            mr, mc = divmod(my_pos, BOARD_SIZE)
+            pr, pc = divmod(pickup_idx, BOARD_SIZE)
+            dist = max(abs(mr - pr), abs(mc - pc))
+            pickup_bonus = max(0.0, 2.5 * (4 - dist))
+
     if opp_pos is not None:
         opp_deg = (_NEIGHBOR_MASKS[opp_pos] & ~blocked & ~(1 << my_pos)).bit_count()
         if opp_deg == 0:
-            return 90_000.0
+            return 90_000.0 - bomb_pen
         my_area, opp_area, my_vor, opp_vor = _bitmask_voronoi(my_pos, opp_pos, blocked)
         my_reach, narrow = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
         known_safe = (my_reach & seen_mask).bit_count()
@@ -169,6 +189,7 @@ def _evaluate_leaf(
         score -= weights.w_uncertainty_penalty * uncertain
         score -= weights.w_bottleneck_penalty * narrow
         score += weights.w_centrality * _CENTRALITY[my_pos]
+        score += pickup_bonus - bomb_pen
         if my_deg == 1:
             score -= weights.w_one_exit_penalty
         return score
@@ -186,6 +207,7 @@ def _evaluate_leaf(
     score -= weights.w_bottleneck_penalty * narrow
     score += weights.w_centrality * _CENTRALITY[my_pos]
     score -= 12.0 * threat_weights[my_pos]
+    score += pickup_bonus - bomb_pen
     if my_deg == 1:
         score -= weights.w_one_exit_penalty
     return score
@@ -216,6 +238,8 @@ class _Searcher:
     __slots__ = (
         "seen_mask",
         "threat_weights",
+        "bomb_danger",
+        "pickup_idx",
         "weights",
         "deadline_s",
         "nodes",
@@ -226,11 +250,15 @@ class _Searcher:
         self,
         seen_mask: int,
         threat_weights: tuple[float, ...],
+        bomb_danger: tuple[float, ...],
+        pickup_idx: int | None,
         weights: StrategyWeights,
         deadline_s: float | None,
     ) -> None:
         self.seen_mask = seen_mask
         self.threat_weights = threat_weights
+        self.bomb_danger = bomb_danger
+        self.pickup_idx = pickup_idx
         self.weights = weights
         self.deadline_s = deadline_s
         self.nodes = 0
@@ -276,6 +304,8 @@ class _Searcher:
                 blocked,
                 seen_mask=self.seen_mask,
                 threat_weights=self.threat_weights,
+                bomb_danger=self.bomb_danger,
+                pickup_idx=self.pickup_idx,
                 weights=self.weights,
             )
             self.tt[key] = val
@@ -336,6 +366,8 @@ class _Searcher:
                 blocked,
                 seen_mask=self.seen_mask,
                 threat_weights=self.threat_weights,
+                bomb_danger=self.bomb_danger,
+                pickup_idx=self.pickup_idx,
                 weights=self.weights,
             )
             self.tt[key] = val
@@ -391,8 +423,23 @@ def choose_search_move(
         threat_list[_coord_to_idx(coord)] = val
     threat_weights = tuple(threat_list)
 
+    bomb_dict = active_bomb_danger(world)
+    bomb_list = [0.0] * _N
+    for coord, val in bomb_dict.items():
+        bomb_list[_coord_to_idx(coord)] = val
+    bomb_danger = tuple(bomb_list)
+
+    pickup_idx = _coord_to_idx(CENTRE) if (world.pickup and not world.has_bomb) else None
+
     deadline_s = (t0 + time_budget_ms / 1000.0) if time_budget_ms is not None else None
-    searcher = _Searcher(seen_mask, threat_weights, resolved_weights, deadline_s)
+    searcher = _Searcher(
+        seen_mask,
+        threat_weights,
+        bomb_danger,
+        pickup_idx,
+        resolved_weights,
+        deadline_s,
+    )
 
     best_dir: Direction = legal[0]
     best_score = float("-inf")
@@ -428,21 +475,25 @@ def choose_search_move(
                     cur_best_score = 100_000.0
                 else:
                     for d, m in root_moves:
-                        worst = float("inf")
-                        for o in opp_moves:
-                            if m == o:
-                                n_my, n_opp = my_pos, opp_pos
-                                n_blocked = blocked | (1 << m)
-                            else:
-                                n_my, n_opp = m, o
-                                n_blocked = blocked | (1 << my_pos) | (1 << opp_pos)
-                            val = searcher.search_two_player(
-                                n_my, n_opp, n_blocked, 1, depth - 1, alpha, beta
-                            )
-                            if val < worst:
-                                worst = val
-                            if worst <= alpha:
-                                break
+                        if bomb_danger[m] >= 0.99:
+                            worst = -80_000.0
+                        else:
+                            worst = float("inf")
+                            for o in opp_moves:
+                                if m == o:
+                                    n_my, n_opp = my_pos, opp_pos
+                                    n_blocked = blocked | (1 << m)
+                                else:
+                                    n_my, n_opp = m, o
+                                    n_blocked = blocked | (1 << my_pos) | (1 << opp_pos)
+                                val = searcher.search_two_player(
+                                    n_my, n_opp, n_blocked, 1, depth - 1, alpha, beta
+                                )
+                                if val < worst:
+                                    worst = val
+                                if worst <= alpha:
+                                    break
+                            worst -= 40.0 * bomb_danger[m]
                         if worst > cur_best_score:
                             cur_best_score = worst
                             cur_best_dir = d
@@ -450,8 +501,11 @@ def choose_search_move(
                             alpha = cur_best_score
             else:
                 for d, m in root_moves:
-                    step_penalty = 12.0 * threat_weights[m]
-                    val = searcher.search_single_agent(m, next_b, 1, depth - 1) - step_penalty
+                    if bomb_danger[m] >= 0.99:
+                        val = -80_000.0
+                    else:
+                        step_penalty = 12.0 * threat_weights[m] + 40.0 * bomb_danger[m]
+                        val = searcher.search_single_agent(m, next_b, 1, depth - 1) - step_penalty
                     if val > cur_best_score:
                         cur_best_score = val
                         cur_best_dir = d
