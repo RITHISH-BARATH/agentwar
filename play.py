@@ -31,6 +31,7 @@ from typing import Any
 
 from client import (
     Action,
+    Direction,
     EndInfo,
     StartInfo,
     TurnState,
@@ -38,6 +39,7 @@ from client import (
     place_bomb,
     run_agent,
 )
+from strategy import StrategyWeights, WorldModel, choose_best_move
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -45,7 +47,18 @@ tournament_state: dict[str, Any] = {
     "wins": 0,
     "draws": 0,
     "losses": 0,
+    "total_turns": 0,
+    "history": [],
 }
+
+
+def safe_legal_moves(state: TurnState) -> list[Direction]:
+    """Return legal move directions, also excluding any active placed bomb tile."""
+    legal = state.board.legal_moves()
+    if state.placed is None:
+        return legal
+    bomb_pos = state.placed.pos
+    return [d for d in legal if state.board.simulate_move(d) != bomb_pos]
 
 
 def setup_match(
@@ -56,7 +69,10 @@ def setup_match(
     return {
         "match_id": start.match_id,
         "you": start.you,
+        "turns": 0,
         "rng": random.Random(),
+        "world": WorldModel.from_start(start),
+        "weights": StrategyWeights(),
     }
 
 
@@ -66,18 +82,24 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     """Called each turn. Return `move(direction)` or `place_bomb(countdown)`."""
-    legal = state.board.legal_moves()
+    match_state["turns"] = state.t
+    world: WorldModel | None = match_state.get("world")
+    if world is None:
+        # Fallback if on_turn is called without setup_match
+        legal = safe_legal_moves(state)
+        return move(legal[0]) if legal else move("N")
+
+    world.update_from_turn(state)
+    weights: StrategyWeights = match_state.get("weights", StrategyWeights())
+    best_dir, _ = choose_best_move(world, weights=weights)
+    if best_dir is not None:
+        return move(best_dir)
+
+    _ = place_bomb
+    legal = safe_legal_moves(state)
     if not legal:
         return move("N")
-
-    """ Example bomb usage:
-    if state.has_bomb:
-        return place_bomb(3)
-    """
-    _ = place_bomb
-
-    chosen = match_state["rng"].choice(legal)
-    return move(chosen)  # type: ignore[arg-type]
+    return move(legal[0])
 
 
 def on_match_end(
@@ -87,12 +109,26 @@ def on_match_end(
 ) -> None:
     """Called when a match finishes. Update `tournament_state` across matches."""
     tournament_state["matches"] += 1
+    tournament_state["total_turns"] += end.t
     if end.is_draw:
         tournament_state["draws"] += 1
+        outcome = "DRAW"
     elif end.is_win:
         tournament_state["wins"] += 1
+        outcome = "WIN"
     else:
         tournament_state["losses"] += 1
+        outcome = "LOSS"
+
+    tournament_state["history"].append(
+        {
+            "match_id": match_state.get("match_id", ""),
+            "you": match_state.get("you"),
+            "outcome": outcome,
+            "reason": end.reason,
+            "turns": end.t,
+        }
+    )
 
 
 if __name__ == "__main__":
