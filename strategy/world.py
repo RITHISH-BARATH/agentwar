@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from client import (
     BOARD_SIZE,
+    CENTRE,
     DIR_DELTAS,
     DIRECTIONS,
     Coord,
@@ -117,6 +118,9 @@ class WorldModel:
         self.trails = set(state.board.trails)
         if self.prev_pos is not None:
             self.trails.add(self.prev_pos)
+        if state.pickup:
+            # Per official rules, bomb spawn at CENTRE clears any trail there.
+            self.trails.discard(CENTRE)
 
         # Update last-seen timestamps for the current 5x5 vision window.
         self._mark_vision(state.pos, turn=state.t)

@@ -132,6 +132,26 @@ class TestWorldModel(unittest.TestCase):
         self.assertNotIn((3, 3), dests)  # obstacle
         self.assertIn((3, 5), dests)
 
+    def test_pickup_spawn_clears_stale_centre_trail_outside_vision(self) -> None:
+        start = _make_start(pos=(4, 4), opp_start=(8, 8))
+        board = BoardState.from_start(size=9, you="A", pos=(4, 4), opp_start=(8, 8), obstacles=[])
+        world = WorldModel.from_start(start)
+
+        # Leave (4, 4) as a trail, then move out of vision of (4, 4) to (7, 7)
+        _step(world, board, t=1, pos=(5, 5), trails=[(4, 4)])
+        _step(world, board, t=2, pos=(7, 7), trails=[(5, 5)])
+        self.assertIn((4, 4), world.trails)
+
+        # Now pickup=True spawns at (4, 4) while we are at (7, 7) (outside 5x5 vision).
+        board.update_from_turn(
+            t=6, pos=(7, 7), opp=None, trails=[], pickup=True, has_bomb=False, placed=None, strikes=0
+        )
+        state = TurnState(
+            t=6, pos=(7, 7), opp=None, trails=[], pickup=True, has_bomb=False, placed=None, strikes=0, deadline_ms=3000, board=board
+        )
+        world.update_from_turn(state)
+        self.assertNotIn((4, 4), world.trails)
+
 
 if __name__ == "__main__":
     unittest.main()

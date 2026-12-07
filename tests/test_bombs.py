@@ -159,6 +159,22 @@ class TestBombStrategy(unittest.TestCase):
         decision = evaluate_bomb_options(world2, best_move_score=20.0)
         self.assertIn(decision.countdown, (2, 3, 4, 5))
 
+    def test_search_escapes_ply2_bomb_detonation(self) -> None:
+        # Bomb at (4, 4) placed at t=4 with cd=3 -> detonates at t=7 (turns_left=2 from t=5).
+        # At (4, 6), moving W into (4, 5) leaves us inside blast_zone on ply 2 if we get stuck,
+        # whereas moving E to (4, 7) is safely outside.
+        _, _, world = _make_world(
+            pos=(4, 6),
+            opp=(8, 8),
+            obstacles=[(3, 5), (5, 5), (3, 6), (5, 6)],
+            placed=PlacedBomb(pos=(4, 4), pt=4, cd=3),
+            t=5,
+        )
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        dest = world.simulate_move(res.direction)  # type: ignore[arg-type]
+        self.assertNotIn(dest, blast_zone((4, 4)))
+
     def test_on_turn_does_not_waste_bomb_in_open_field_far_from_opp(self) -> None:
         start, state, _ = _make_world(
             pos=(2, 2),

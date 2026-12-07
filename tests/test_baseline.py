@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 
 import play
@@ -88,21 +90,30 @@ class TestBaselineAgent(unittest.TestCase):
         self.assertEqual(m_state["you"], "A")
         self.assertEqual(m_state["turns"], 0)
 
-        play.on_match_end(
-            EndInfo(winner="A", reason="OPP_NO_MOVES", t=18, you="A"),
-            m_state,
-            t_state,
-        )
-        play.on_match_end(
-            EndInfo(winner=None, reason="BOTH_NO_MOVES", t=12, you="A"),
-            m_state,
-            t_state,
-        )
-        play.on_match_end(
-            EndInfo(winner="B", reason="BLAST", t=9, you="A"),
-            m_state,
-            t_state,
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dir = os.environ.get("MATCH_LOG_DIR")
+            os.environ["MATCH_LOG_DIR"] = tmp
+            try:
+                play.on_match_end(
+                    EndInfo(winner="A", reason="OPP_NO_MOVES", t=18, you="A"),
+                    m_state,
+                    t_state,
+                )
+                play.on_match_end(
+                    EndInfo(winner=None, reason="BOTH_NO_MOVES", t=12, you="A"),
+                    m_state,
+                    t_state,
+                )
+                play.on_match_end(
+                    EndInfo(winner="B", reason="BLAST", t=9, you="A"),
+                    m_state,
+                    t_state,
+                )
+            finally:
+                if orig_dir is None:
+                    os.environ.pop("MATCH_LOG_DIR", None)
+                else:
+                    os.environ["MATCH_LOG_DIR"] = orig_dir
 
         self.assertEqual(t_state["matches"], 3)
         self.assertEqual(t_state["wins"], 1)

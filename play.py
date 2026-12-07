@@ -27,7 +27,10 @@ Available Actions (returned by `on_turn`):
 from __future__ import annotations
 
 import random
+import time
 from typing import Any
+
+from analysis import MatchLogger, analyze_match
 
 from client import (
     Action,
@@ -46,6 +49,7 @@ from strategy import (
     choose_search_move,
     evaluate_bomb_options,
 )
+from viewer_lifecycle import ReplayLifecycleManager
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -72,6 +76,11 @@ def setup_match(
     tournament_state: dict[str, Any],
 ) -> dict[str, Any]:
     """Called once when a match starts. Return your per-match state."""
+    logger: MatchLogger | None = None
+    try:
+        logger = MatchLogger.from_start(start)
+    except Exception:
+        logger = None
     return {
         "match_id": start.match_id,
         "you": start.you,
@@ -80,6 +89,7 @@ def setup_match(
         "rng": random.Random(),
         "world": WorldModel.from_start(start),
         "weights": StrategyWeights(),
+        "logger": logger,
     }
 
 
@@ -98,45 +108,66 @@ def on_turn(
     tournament_state: dict[str, Any],
 ) -> Action:
     """Called each turn. Return `move(direction)` or `place_bomb(countdown)`."""
+    t0 = time.perf_counter_ns()
     match_state["turns"] = state.t
     world: WorldModel | None = match_state.get("world")
-    if world is None:
-        legal = safe_legal_moves(state)
-        return move(legal[0]) if legal else move("N")
-
-    try:
-        world.update_from_turn(state)
-        weights: StrategyWeights = match_state.get("weights", StrategyWeights())
-        budget_ms = _compute_turn_budget_ms(state, match_state)
-        search_res = choose_search_move(
-            world,
-            weights=weights,
-            max_depth=3,
-            time_budget_ms=budget_ms,
-        )
-
-        if state.has_bomb and state.placed is None:
-            bomb_decision = evaluate_bomb_options(
-                world,
-                best_move_score=search_res.score,
-            )
-            if bomb_decision.countdown is not None:
-                return place_bomb(bomb_decision.countdown)
-
-        if search_res.direction is not None:
-            return move(search_res.direction)
-
-        best_dir, _ = choose_best_move(world, weights=weights)
-        if best_dir is not None:
-            return move(best_dir)
-    except Exception:
-        # Never crash or forfeit a turn on unexpected state/edge-case errors.
-        pass
-
+    logger: MatchLogger | None = match_state.get("logger")
     legal = safe_legal_moves(state)
-    if not legal:
-        return move("N")
-    return move(legal[0])
+
+    chosen_action: Action | None = None
+    fallback_used = False
+    err_msg: str | None = None
+
+    if world is not None:
+        try:
+            world.update_from_turn(state)
+            weights: StrategyWeights = match_state.get("weights", StrategyWeights())
+            budget_ms = _compute_turn_budget_ms(state, match_state)
+            search_res = choose_search_move(
+                world,
+                weights=weights,
+                max_depth=3,
+                time_budget_ms=budget_ms,
+            )
+
+            if state.has_bomb and state.placed is None:
+                bomb_decision = evaluate_bomb_options(
+                    world,
+                    best_move_score=search_res.score,
+                )
+                if bomb_decision.countdown is not None:
+                    chosen_action = place_bomb(bomb_decision.countdown)
+
+            if chosen_action is None and search_res.direction is not None:
+                chosen_action = move(search_res.direction)
+
+            if chosen_action is None:
+                best_dir, _ = choose_best_move(world, weights=weights)
+                if best_dir is not None:
+                    chosen_action = move(best_dir)
+                    fallback_used = True
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+
+    if chosen_action is None:
+        fallback_used = True
+        chosen_action = move(legal[0]) if legal else move("N")
+
+    if logger is not None:
+        try:
+            elapsed_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
+            logger.record_turn(
+                state=state,
+                legal_moves=legal,
+                action=chosen_action,
+                latency_ms=elapsed_ms,
+                fallback_used=fallback_used,
+                error=err_msg,
+            )
+        except Exception:
+            pass
+
+    return chosen_action
 
 
 def on_match_end(
@@ -167,6 +198,23 @@ def on_match_end(
         }
     )
 
+    logger: MatchLogger | None = match_state.get("logger")
+    if logger is not None:
+        try:
+            logger.record_end(end)
+            record = logger.to_dict()
+            analysis = analyze_match(record)
+            saved_path = logger.save(analysis=analysis.to_dict())
+            print(
+                f"[analysis] {outcome} ({end.reason}) t={end.t} "
+                f"avg_lat={analysis.avg_latency_ms:.2f}ms "
+                f"patterns={analysis.mistake_patterns or 'none'} -> {saved_path.name}"
+            )
+        except Exception:
+            pass
+
 
 if __name__ == "__main__":
-    run_agent(setup_match, on_turn, on_match_end, tournament_state)
+    ReplayLifecycleManager().run_with_lifecycle(
+        lambda: run_agent(setup_match, on_turn, on_match_end, tournament_state)
+    )

@@ -208,15 +208,16 @@ def evaluate_bomb_options(
 
         # 1. Defensive / escape value: clearing trails opens a much larger region.
         area_gain = post_blast_area - current_reachable
-        if current_reachable <= 12 and cleared_trails >= 1 and area_gain >= 5:
+        if current_reachable <= 12 and cleared_trails >= 1 and area_gain >= 3:
             tactical_bonus += 45.0 + 4.0 * area_gain
             reason_parts.append(f"escape_gain={area_gain}")
 
         # 2. Offensive value: opponent is inside or adjacent to blast zone with limited escapes.
         if opp_ref is not None:
             dist = max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1]))
-            if dist <= cd + 1:
-                opp_escapes = _opp_escape_count(world, opp_ref, bomb_pos, cd)
+            if dist <= cd + 2:
+                # Opponent moves on placement turn pt as well as pt+1..pt+cd -> cd + 1 moves.
+                opp_escapes = _opp_escape_count(world, opp_ref, bomb_pos, cd + 1)
                 if opp_escapes == 0 and dist <= 1:
                     tactical_bonus += 50_000.0
                     reason_parts.append("forced_opp_elim")
