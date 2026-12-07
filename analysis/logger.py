@@ -4,12 +4,34 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from client import Action, Direction, EndInfo, StartInfo, TurnState
+
+
+def detect_strategy_version() -> str:
+    """Return `STRATEGY_VERSION` env var or current git short SHA."""
+    env_ver = os.getenv("STRATEGY_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    try:
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+        ).strip()
+        if out:
+            return out
+    except Exception:
+        pass
+    return "unknown"
 
 
 def default_log_dir() -> Path:
@@ -39,12 +61,13 @@ class MatchLogger:
     turn_timeout_ms: int
     max_strikes: int
     started_at: str
+    strategy_version: str = "unknown"
     opponent_id: str | None = None
     turns: list[dict[str, Any]] = field(default_factory=list)
     end_record: dict[str, Any] | None = None
 
     @classmethod
-    def from_start(cls, start: StartInfo) -> MatchLogger:
+    def from_start(cls, start: StartInfo, *, strategy_version: str | None = None) -> MatchLogger:
         """Create a logger from `StartInfo`, excluding `resume_token` and credentials."""
         opp_id = None
         if isinstance(start.raw, dict):
@@ -62,6 +85,7 @@ class MatchLogger:
             turn_timeout_ms=int(start.turn_timeout_ms),
             max_strikes=int(start.max_strikes),
             started_at=datetime.now(timezone.utc).isoformat(),
+            strategy_version=strategy_version or detect_strategy_version(),
             opponent_id=opp_id,
         )
 
@@ -127,7 +151,8 @@ class MatchLogger:
     def to_dict(self, analysis: dict[str, Any] | None = None) -> dict[str, Any]:
         """Serialize complete match record to a JSON-safe dictionary."""
         payload: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
+            "strategy_version": self.strategy_version,
             "match_id": self.match_id,
             "you": self.you,
             "opponent_id": self.opponent_id,

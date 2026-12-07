@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 
 import play
-from analysis import MatchLogger, analyze_match
+from analysis import MISTAKE_CATEGORIES, MatchLogger, analyze_match
+from analysis.experiments import load_experiments, run_controlled_experiment
 from analysis.replay_eval import evaluate_historical_matches
 from analysis.report import build_aggregate_stats, format_report, load_valid_matches
 from client import BoardState, EndInfo, StartInfo, TurnState, move
@@ -140,8 +141,69 @@ class TestMatchAnalysisSystem(unittest.TestCase):
             stats = build_aggregate_stats(loaded)
             self.assertEqual(stats.total_matches, 1)
             self.assertEqual(stats.win_rate, 100.0)
+            self.assertEqual(stats.win_rate_excl_draws, 100.0)
             report = format_report(stats)
-            self.assertIn("Total Matches      : 1", report)
+            self.assertIn("Total Matches            : 1", report)
+
+    def test_fog_of_war_counterfactual_earliest_mistake_and_categories(self) -> None:
+        # At (1, 2) with obstacles [(0,2),(2,0),(2,1),(2,2)], moving W into (1, 1) enters
+        # a 4-cell sealed pocket while E opens the rest of the board.
+        rec = {
+            "match_id": "cf-test",
+            "strategy_version": "v-test",
+            "you": "A",
+            "size": 9,
+            "pos_start": [1, 2],
+            "opp_start": [8, 8],
+            "obstacles": [[0, 2], [2, 0], [2, 1], [2, 2]],
+            "turn_timeout_ms": 3000,
+            "max_strikes": 3,
+            "turns": [
+                {
+                    "t": 1,
+                    "pos": [1, 2],
+                    "opp": None,
+                    "visible_trails": [],
+                    "pickup": False,
+                    "has_bomb": False,
+                    "placed": None,
+                    "strikes": 0,
+                    "legal_moves": ["W", "E"],
+                    "action": {"kind": "MOVE", "dir": "W"},
+                    "latency_ms": 10.0,
+                }
+            ],
+            "end": {
+                "winner": "B",
+                "outcome": "LOSS",
+                "reason": "NO_MOVES",
+                "turns_survived": 4,
+            },
+        }
+        res = analyze_match(rec)
+        self.assertEqual(res.earliest_mistake_turn, 1)
+        self.assertIn("Poor territory management", res.mistake_categories)
+        for cat in res.mistake_categories:
+            self.assertIn(cat, MISTAKE_CATEGORIES)
+
+    def test_controlled_experiment_gating_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            exp_path = Path(tmp) / "history.json"
+            rec_ok = run_controlled_experiment(
+                experiment_id="exp-001",
+                hypothesis="Baseline vs baseline check",
+                component="evaluation",
+                baseline_version="test-base",
+                baseline_weights=StrategyWeights(),
+                candidate_weights=StrategyWeights(),
+                candidate_params={"w_centrality": 1.6},
+                seeds=[11, 23],
+                record_path=exp_path,
+            )
+            self.assertEqual(rec_ok.status, "ACCEPTED")
+            self.assertEqual(rec_ok.candidate_invalid, 0)
+            history = load_experiments(exp_path)
+            self.assertEqual(len(history), 1)
 
     def test_play_lifecycle_saves_match_log_and_replay_eval_runs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
