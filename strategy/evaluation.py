@@ -27,7 +27,7 @@ class StrategyWeights:
     w_pocket_loss_penalty: float = 60.0
     w_voronoi: float = 1.5
     w_centrality: float = 1.6
-    w_edge_penalty: float = 1.8
+    w_edge_penalty: float = 4.5
 
 
 @dataclass(frozen=True, slots=True)

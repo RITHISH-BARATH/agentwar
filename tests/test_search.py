@@ -166,6 +166,30 @@ class TestSearchStrategy(unittest.TestCase):
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertNotEqual(res.direction, "NE")
 
+    def test_prefers_interior_over_col8_border_drift(self) -> None:
+        # At (4, 7) with unseen opp and open interior vs col-8 border, must not drift onto col 8.
+        world = _make_world(pos=(4, 7), opp=None, opp_start=(0, 0), trails=[(4, 6)], t=10)
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        dest = world.simulate_move(res.direction)  # type: ignore[arg-type]
+        self.assertIsNotNone(dest)
+        self.assertLess(dest[1], 8)  # type: ignore[index]
+
+    def test_avoids_repeated_collision_after_stall_8b31cc93(self) -> None:
+        # After a simultaneous collision stall (prev_pos is None), prefer uncontested open exit (SW/NW/S)
+        # over another 50/50 contested square adjacent to opp=(1, 4).
+        world = _make_world(
+            pos=(1, 2),
+            opp=(1, 4),
+            opp_start=(1, 4),
+            trails=[(0, 2), (1, 3)],
+            t=26,
+        )
+        # world.prev_pos is None because pos stayed (1, 2) -> stall.
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        self.assertIn(res.direction, {"S", "SW", "NW"})
+
     def test_does_not_detour_into_tight_pocket_for_far_pickup(self) -> None:
         # At (8, 1) with pickup=True at (4, 4) (dist=4) and open space to E=(8, 2) / NE=(7, 2),
         # must not take a cramped 2-exit detour just to chase the far bomb.
@@ -205,6 +229,30 @@ class TestSearchStrategy(unittest.TestCase):
         )
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertNotEqual(res.direction, "NE")
+
+    def test_prefers_interior_over_col8_border_drift(self) -> None:
+        # At (4, 7) with unseen opp and open interior vs col-8 border, must not drift onto col 8.
+        world = _make_world(pos=(4, 7), opp=None, opp_start=(0, 0), trails=[(4, 6)], t=10)
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        dest = world.simulate_move(res.direction)  # type: ignore[arg-type]
+        self.assertIsNotNone(dest)
+        self.assertLess(dest[1], 8)  # type: ignore[index]
+
+    def test_avoids_repeated_collision_after_stall_8b31cc93(self) -> None:
+        # After a simultaneous collision stall (prev_pos is None), prefer uncontested open exit (SW/NW/S)
+        # over another 50/50 contested square adjacent to opp=(1, 4).
+        world = _make_world(
+            pos=(1, 2),
+            opp=(1, 4),
+            opp_start=(1, 4),
+            trails=[(0, 2), (1, 3)],
+            t=26,
+        )
+        # world.prev_pos is None because pos stayed (1, 2) -> stall.
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        self.assertIn(res.direction, {"S", "SW", "NW"})
 
 
 if __name__ == "__main__":

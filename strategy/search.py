@@ -59,6 +59,11 @@ def _build_tables() -> tuple[
 
 
 _NEIGHBOR_MASKS, _NEIGHBORS, _DIR_TO_IDX, _CENTRALITY = _build_tables()
+_BORDER_MASK = 0
+for _r in range(BOARD_SIZE):
+    for _c in range(BOARD_SIZE):
+        if _r in (0, BOARD_SIZE - 1) or _c in (0, BOARD_SIZE - 1):
+            _BORDER_MASK |= 1 << (_r * BOARD_SIZE + _c)
 
 
 class _SearchTimeout(Exception):
@@ -454,6 +459,8 @@ class _Searcher:
             step_penalty = 12.0 * self.threat_weights[m]
             if m_deg <= 1:
                 step_penalty += self.weights.w_one_exit_penalty
+            if _BORDER_MASK & (1 << m):
+                step_penalty += 0.5 * self.weights.w_edge_penalty
             next_collected = collected_bomb or (self.pickup_idx is not None and m == self.pickup_idx)
             val = self.search_single_agent(m, next_blocked, ply + 1, depth_left - 1, next_collected) - step_penalty
             if val > best:
@@ -584,6 +591,9 @@ def choose_search_move(
                                 worst -= resolved_weights.w_one_exit_penalty
                             elif root_collected and m_deg >= 3:
                                 worst += 14.0
+                            if world.prev_pos is None and (_NEIGHBOR_MASKS[opp_pos] & (1 << m)):
+                                # After a simultaneous collision stall, avoid another contested 50/50 square if possible.
+                                worst -= 16.0
                             worst -= 40.0 * bomb_danger[m]
                         if worst > cur_best_score:
                             cur_best_score = worst
@@ -599,6 +609,8 @@ def choose_search_move(
                         step_penalty = 12.0 * threat_weights[m] + 40.0 * bomb_danger[m]
                         if m_deg <= 1:
                             step_penalty += resolved_weights.w_one_exit_penalty
+                        if _BORDER_MASK & (1 << m):
+                            step_penalty += 0.5 * resolved_weights.w_edge_penalty
                         root_collected = pickup_idx is not None and m == pickup_idx
                         val = searcher.search_single_agent(m, next_b, 1, depth - 1, root_collected) - step_penalty
                         if root_collected and m_deg >= 3:
