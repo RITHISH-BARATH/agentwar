@@ -1,0 +1,474 @@
+"""Time-bounded bitmask Minimax (Alpha-Beta) and lookahead search for Isolation Arena."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+from client import BOARD_SIZE, DIR_DELTAS, DIRECTIONS, Coord, Direction
+
+from .evaluation import StrategyWeights
+from .opponent import build_threat_map, estimated_opp_pos
+from .world import WorldModel
+
+_N = BOARD_SIZE * BOARD_SIZE
+_DELTAS = tuple(DIR_DELTAS.values())
+
+
+def _build_tables() -> tuple[
+    tuple[int, ...],
+    tuple[tuple[int, ...], ...],
+    tuple[dict[Direction, int], ...],
+    tuple[int, ...],
+]:
+    neighbor_masks: list[int] = [0] * _N
+    neighbors: list[tuple[int, ...]] = [() for _ in range(_N)]
+    dir_to_idx: list[dict[Direction, int]] = [{} for _ in range(_N)]
+    centrality: list[int] = [0] * _N
+
+    for r in range(BOARD_SIZE):
+        for c in range(BOARD_SIZE):
+            idx = r * BOARD_SIZE + c
+            centrality[idx] = 4 - max(abs(r - 4), abs(c - 4))
+            mask = 0
+            n_list: list[int] = []
+            d_map: dict[Direction, int] = {}
+            for d in DIRECTIONS:
+                dr, dc = DIR_DELTAS[d]
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < BOARD_SIZE and 0 <= nc < BOARD_SIZE:
+                    n_idx = nr * BOARD_SIZE + nc
+                    mask |= 1 << n_idx
+                    n_list.append(n_idx)
+                    d_map[d] = n_idx
+            neighbor_masks[idx] = mask
+            neighbors[idx] = tuple(n_list)
+            dir_to_idx[idx] = d_map
+
+    return (
+        tuple(neighbor_masks),
+        tuple(neighbors),
+        tuple(dir_to_idx),
+        tuple(centrality),
+    )
+
+
+_NEIGHBOR_MASKS, _NEIGHBORS, _DIR_TO_IDX, _CENTRALITY = _build_tables()
+
+
+class _SearchTimeout(Exception):
+    """Internal signal raised when the per-turn time budget expires."""
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """Result of iterative-deepening search."""
+
+    direction: Direction | None
+    score: float
+    depth_reached: int
+    nodes: int
+    elapsed_ms: float
+
+
+def _coord_to_idx(coord: Coord) -> int:
+    return coord[0] * BOARD_SIZE + coord[1]
+
+
+def _bitmask_flood(start: int, blocked: int) -> tuple[int, int]:
+    """Return `(reachable_mask, narrow_count)` via bitmask BFS from `start`."""
+    visited = 1 << start
+    frontier = visited
+    narrow = 0
+    while frontier:
+        next_f = 0
+        f = frontier
+        while f:
+            lsb = f & -f
+            f ^= lsb
+            idx = lsb.bit_length() - 1
+            deg = (_NEIGHBOR_MASKS[idx] & ~blocked).bit_count()
+            if deg <= 2:
+                narrow += 1
+            next_f |= _NEIGHBOR_MASKS[idx]
+        frontier = next_f & ~(visited | blocked)
+        visited |= frontier
+    return visited, narrow
+
+
+def _bitmask_voronoi(my_pos: int, opp_pos: int, blocked: int) -> tuple[int, int, int, int]:
+    """Simultaneous wave-front BFS returning `(my_area, opp_area, my_vor, opp_vor)`."""
+    my_vis = 1 << my_pos
+    opp_vis = 1 << opp_pos
+    my_f = my_vis
+    opp_f = opp_vis
+    my_vor = 0
+    opp_vor = 0
+    both_blocked = blocked | my_vis | opp_vis
+
+    while my_f or opp_f:
+        next_my = 0
+        f = my_f
+        while f:
+            lsb = f & -f
+            f ^= lsb
+            next_my |= _NEIGHBOR_MASKS[lsb.bit_length() - 1]
+        next_my &= ~both_blocked
+
+        next_opp = 0
+        f = opp_f
+        while f:
+            lsb = f & -f
+            f ^= lsb
+            next_opp |= _NEIGHBOR_MASKS[lsb.bit_length() - 1]
+        next_opp &= ~both_blocked
+
+        only_my = next_my & ~next_opp
+        only_opp = next_opp & ~next_my
+        my_vor += only_my.bit_count()
+        opp_vor += only_opp.bit_count()
+
+        newly_claimed = next_my | next_opp
+        both_blocked |= newly_claimed
+        my_f = next_my
+        opp_f = next_opp
+
+    my_reach, _ = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
+    opp_reach, _ = _bitmask_flood(opp_pos, blocked | (1 << my_pos))
+    return my_reach.bit_count(), opp_reach.bit_count(), my_vor, opp_vor
+
+
+def _evaluate_leaf(
+    my_pos: int,
+    opp_pos: int | None,
+    blocked: int,
+    *,
+    seen_mask: int,
+    threat_weights: tuple[float, ...],
+    weights: StrategyWeights,
+) -> float:
+    """Fast heuristic leaf evaluation combining territory, mobility, and threat."""
+    my_deg = (_NEIGHBOR_MASKS[my_pos] & ~blocked & ~(1 << opp_pos if opp_pos is not None else 0)).bit_count()
+    if my_deg == 0:
+        return -90_000.0
+
+    if opp_pos is not None:
+        opp_deg = (_NEIGHBOR_MASKS[opp_pos] & ~blocked & ~(1 << my_pos)).bit_count()
+        if opp_deg == 0:
+            return 90_000.0
+        my_area, opp_area, my_vor, opp_vor = _bitmask_voronoi(my_pos, opp_pos, blocked)
+        my_reach, narrow = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
+        known_safe = (my_reach & seen_mask).bit_count()
+        uncertain = my_area - known_safe
+
+        score = 0.0
+        score += weights.w_reachable * (my_area - 0.55 * opp_area)
+        score += weights.w_voronoi * (my_vor - opp_vor)
+        score += weights.w_mobility * (my_deg - 0.5 * opp_deg)
+        score += weights.w_known_safe * known_safe
+        score -= weights.w_uncertainty_penalty * uncertain
+        score -= weights.w_bottleneck_penalty * narrow
+        score += weights.w_centrality * _CENTRALITY[my_pos]
+        if my_deg == 1:
+            score -= weights.w_one_exit_penalty
+        return score
+
+    my_reach, narrow = _bitmask_flood(my_pos, blocked)
+    my_area = my_reach.bit_count()
+    known_safe = (my_reach & seen_mask).bit_count()
+    uncertain = my_area - known_safe
+
+    score = 0.0
+    score += weights.w_reachable * my_area
+    score += weights.w_mobility * my_deg
+    score += weights.w_known_safe * known_safe
+    score -= weights.w_uncertainty_penalty * uncertain
+    score -= weights.w_bottleneck_penalty * narrow
+    score += weights.w_centrality * _CENTRALITY[my_pos]
+    score -= 12.0 * threat_weights[my_pos]
+    if my_deg == 1:
+        score -= weights.w_one_exit_penalty
+    return score
+
+
+def _ordered_moves(pos: int, other_pos: int | None, blocked: int) -> list[int]:
+    """Generate legal moves ordered by local mobility + centrality."""
+    other_bit = (1 << other_pos) if other_pos is not None else 0
+    cand_mask = _NEIGHBOR_MASKS[pos] & ~blocked & ~other_bit
+    moves: list[int] = []
+    next_blocked = blocked | (1 << pos)
+    while cand_mask:
+        lsb = cand_mask & -cand_mask
+        cand_mask ^= lsb
+        m = lsb.bit_length() - 1
+        moves.append(m)
+    moves.sort(
+        key=lambda m: (
+            (_NEIGHBOR_MASKS[m] & ~next_blocked & ~other_bit).bit_count(),
+            _CENTRALITY[m],
+        ),
+        reverse=True,
+    )
+    return moves
+
+
+class _Searcher:
+    __slots__ = (
+        "seen_mask",
+        "threat_weights",
+        "weights",
+        "deadline_s",
+        "nodes",
+        "tt",
+    )
+
+    def __init__(
+        self,
+        seen_mask: int,
+        threat_weights: tuple[float, ...],
+        weights: StrategyWeights,
+        deadline_s: float | None,
+    ) -> None:
+        self.seen_mask = seen_mask
+        self.threat_weights = threat_weights
+        self.weights = weights
+        self.deadline_s = deadline_s
+        self.nodes = 0
+        self.tt: dict[tuple[int, int | None, int, int], float] = {}
+
+    def _check_time(self) -> None:
+        if self.deadline_s is not None and (self.nodes & 63) == 0:
+            if time.perf_counter() >= self.deadline_s:
+                raise _SearchTimeout()
+
+    def search_two_player(
+        self,
+        my_pos: int,
+        opp_pos: int,
+        blocked: int,
+        ply: int,
+        depth_left: int,
+        alpha: float,
+        beta: float,
+    ) -> float:
+        self.nodes += 1
+        self._check_time()
+
+        key = (my_pos, opp_pos, blocked, depth_left)
+        cached = self.tt.get(key)
+        if cached is not None:
+            return cached
+
+        my_moves = _ordered_moves(my_pos, opp_pos, blocked)
+        opp_moves = _ordered_moves(opp_pos, my_pos, blocked)
+
+        if not my_moves and not opp_moves:
+            return 0.0
+        if not my_moves:
+            return -100_000.0 + ply * 100.0
+        if not opp_moves:
+            return 100_000.0 - ply * 100.0
+
+        if depth_left <= 0:
+            val = _evaluate_leaf(
+                my_pos,
+                opp_pos,
+                blocked,
+                seen_mask=self.seen_mask,
+                threat_weights=self.threat_weights,
+                weights=self.weights,
+            )
+            self.tt[key] = val
+            return val
+
+        best = float("-inf")
+        for m in my_moves:
+            worst = float("inf")
+            for o in opp_moves:
+                if m == o:
+                    # Simultaneous collision: neither moves, target becomes blocked.
+                    n_my, n_opp = my_pos, opp_pos
+                    n_blocked = blocked | (1 << m)
+                else:
+                    n_my, n_opp = m, o
+                    n_blocked = blocked | (1 << my_pos) | (1 << opp_pos)
+
+                val = self.search_two_player(
+                    n_my, n_opp, n_blocked, ply + 1, depth_left - 1, alpha, beta
+                )
+                if val < worst:
+                    worst = val
+                if worst <= alpha:
+                    break
+            if worst > best:
+                best = worst
+            if best > alpha:
+                alpha = best
+            if alpha >= beta:
+                break
+
+        self.tt[key] = best
+        return best
+
+    def search_single_agent(
+        self,
+        my_pos: int,
+        blocked: int,
+        ply: int,
+        depth_left: int,
+    ) -> float:
+        self.nodes += 1
+        self._check_time()
+
+        key = (my_pos, None, blocked, depth_left)
+        cached = self.tt.get(key)
+        if cached is not None:
+            return cached
+
+        my_moves = _ordered_moves(my_pos, None, blocked)
+        if not my_moves:
+            return -100_000.0 + ply * 100.0
+
+        if depth_left <= 0:
+            val = _evaluate_leaf(
+                my_pos,
+                None,
+                blocked,
+                seen_mask=self.seen_mask,
+                threat_weights=self.threat_weights,
+                weights=self.weights,
+            )
+            self.tt[key] = val
+            return val
+
+        best = float("-inf")
+        next_blocked = blocked | (1 << my_pos)
+        for m in my_moves:
+            step_penalty = 12.0 * self.threat_weights[m]
+            val = self.search_single_agent(m, next_blocked, ply + 1, depth_left - 1) - step_penalty
+            if val > best:
+                best = val
+
+        self.tt[key] = best
+        return best
+
+
+def choose_search_move(
+    world: WorldModel,
+    *,
+    weights: StrategyWeights | None = None,
+    max_depth: int = 3,
+    time_budget_ms: float | None = 150.0,
+) -> SearchResult:
+    """Choose the best move using iterative-deepening Alpha-Beta / lookahead search."""
+    t0 = time.perf_counter()
+    resolved_weights = weights if weights is not None else StrategyWeights()
+    legal = world.legal_moves()
+    if not legal:
+        return SearchResult(direction=None, score=-100_000.0, depth_reached=0, nodes=0, elapsed_ms=0.0)
+
+    my_pos = _coord_to_idx(world.pos)
+    opp_coord = estimated_opp_pos(world)
+    opp_pos = _coord_to_idx(opp_coord) if opp_coord is not None else None
+
+    blocked = 0
+    for c in world.obstacles:
+        blocked |= 1 << _coord_to_idx(c)
+    for c in world.trails:
+        blocked |= 1 << _coord_to_idx(c)
+    if world.placed is not None:
+        blocked |= 1 << _coord_to_idx(world.placed.pos)
+
+    seen_mask = 0
+    for r in range(BOARD_SIZE):
+        for c in range(BOARD_SIZE):
+            if world.last_seen[r][c] >= 0:
+                seen_mask |= 1 << (r * BOARD_SIZE + c)
+
+    threat_dict = build_threat_map(world, horizon=2)
+    threat_list = [0.0] * _N
+    for coord, val in threat_dict.items():
+        threat_list[_coord_to_idx(coord)] = val
+    threat_weights = tuple(threat_list)
+
+    deadline_s = (t0 + time_budget_ms / 1000.0) if time_budget_ms is not None else None
+    searcher = _Searcher(seen_mask, threat_weights, resolved_weights, deadline_s)
+
+    best_dir: Direction = legal[0]
+    best_score = float("-inf")
+    depth_reached = 0
+
+    root_dir_map = _DIR_TO_IDX[my_pos]
+    root_moves: list[tuple[Direction, int]] = [
+        (d, root_dir_map[d]) for d in legal if d in root_dir_map
+    ]
+    # Order root moves by centrality & local exits.
+    next_b = blocked | (1 << my_pos)
+    other_bit = (1 << opp_pos) if opp_pos is not None else 0
+    root_moves.sort(
+        key=lambda item: (
+            (_NEIGHBOR_MASKS[item[1]] & ~next_b & ~other_bit).bit_count(),
+            _CENTRALITY[item[1]],
+        ),
+        reverse=True,
+    )
+
+    try:
+        for depth in range(1, max(1, max_depth) + 1):
+            cur_best_dir = root_moves[0][0]
+            cur_best_score = float("-inf")
+            alpha = float("-inf")
+            beta = float("inf")
+
+            if opp_pos is not None:
+                opp_moves = _ordered_moves(opp_pos, my_pos, blocked)
+                if not opp_moves:
+                    # Opponent is already trapped; any legal move wins.
+                    cur_best_dir = root_moves[0][0]
+                    cur_best_score = 100_000.0
+                else:
+                    for d, m in root_moves:
+                        worst = float("inf")
+                        for o in opp_moves:
+                            if m == o:
+                                n_my, n_opp = my_pos, opp_pos
+                                n_blocked = blocked | (1 << m)
+                            else:
+                                n_my, n_opp = m, o
+                                n_blocked = blocked | (1 << my_pos) | (1 << opp_pos)
+                            val = searcher.search_two_player(
+                                n_my, n_opp, n_blocked, 1, depth - 1, alpha, beta
+                            )
+                            if val < worst:
+                                worst = val
+                            if worst <= alpha:
+                                break
+                        if worst > cur_best_score:
+                            cur_best_score = worst
+                            cur_best_dir = d
+                        if cur_best_score > alpha:
+                            alpha = cur_best_score
+            else:
+                for d, m in root_moves:
+                    step_penalty = 12.0 * threat_weights[m]
+                    val = searcher.search_single_agent(m, next_b, 1, depth - 1) - step_penalty
+                    if val > cur_best_score:
+                        cur_best_score = val
+                        cur_best_dir = d
+
+            best_dir = cur_best_dir
+            best_score = cur_best_score
+            depth_reached = depth
+            # Re-order root moves so best move is searched first at next depth.
+            root_moves.sort(key=lambda item: 0 if item[0] == best_dir else 1)
+    except _SearchTimeout:
+        pass
+
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return SearchResult(
+        direction=best_dir,
+        score=best_score,
+        depth_reached=depth_reached,
+        nodes=searcher.nodes,
+        elapsed_ms=elapsed_ms,
+    )

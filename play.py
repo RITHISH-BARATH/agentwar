@@ -39,7 +39,7 @@ from client import (
     place_bomb,
     run_agent,
 )
-from strategy import StrategyWeights, WorldModel, choose_best_move
+from strategy import StrategyWeights, WorldModel, choose_best_move, choose_search_move
 
 # Persistent state shared across all matches in a session.
 tournament_state: dict[str, Any] = {
@@ -70,10 +70,20 @@ def setup_match(
         "match_id": start.match_id,
         "you": start.you,
         "turns": 0,
+        "turn_timeout_ms": start.turn_timeout_ms,
         "rng": random.Random(),
         "world": WorldModel.from_start(start),
         "weights": StrategyWeights(),
     }
+
+
+def _compute_turn_budget_ms(state: TurnState, match_state: dict[str, Any]) -> float:
+    """Compute a safe per-turn search budget from observed deadline/timeout."""
+    raw_limit = state.deadline_ms if state.deadline_ms > 0 else int(match_state.get("turn_timeout_ms", 0))
+    if raw_limit <= 0:
+        return 100.0
+    # Use at most 20% of the reported turn limit, capped at 200ms for safety margin.
+    return max(20.0, min(200.0, raw_limit * 0.2))
 
 
 def on_turn(
@@ -91,6 +101,16 @@ def on_turn(
 
     world.update_from_turn(state)
     weights: StrategyWeights = match_state.get("weights", StrategyWeights())
+    budget_ms = _compute_turn_budget_ms(state, match_state)
+    search_res = choose_search_move(
+        world,
+        weights=weights,
+        max_depth=3,
+        time_budget_ms=budget_ms,
+    )
+    if search_res.direction is not None:
+        return move(search_res.direction)
+
     best_dir, _ = choose_best_move(world, weights=weights)
     if best_dir is not None:
         return move(best_dir)
