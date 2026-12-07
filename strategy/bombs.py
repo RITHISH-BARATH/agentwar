@@ -206,13 +206,14 @@ def evaluate_bomb_options(
         tactical_bonus = 0.0
         reason_parts: list[str] = []
 
-        # 1. Defensive / escape value: clearing trails opens a much larger region.
+        # 1. Defensive / breakout value: clearing trails opens a larger region or rescues low-mobility state.
         area_gain = post_blast_area - current_reachable
-        if current_reachable <= 12 and cleared_trails >= 1 and area_gain >= 3:
-            tactical_bonus += 45.0 + 4.0 * area_gain
+        low_mobility = len(world.legal_moves()) <= 2
+        if (current_reachable <= 18 or low_mobility) and cleared_trails >= 1 and area_gain >= 2:
+            tactical_bonus += 60.0 + 6.0 * area_gain
             reason_parts.append(f"escape_gain={area_gain}")
 
-        # 2. Offensive value: opponent is inside or adjacent to blast zone with limited escapes.
+        # 2. Offensive / zoning value: opponent is near blast zone with restricted escapes.
         if opp_ref is not None:
             dist = max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1]))
             if dist <= cd + 2:
@@ -221,12 +222,12 @@ def evaluate_bomb_options(
                 if opp_escapes == 0 and dist <= 1:
                     tactical_bonus += 50_000.0
                     reason_parts.append("forced_opp_elim")
-                elif opp_ref in zone and opp_escapes <= 3:
-                    tactical_bonus += 120.0 + 25.0 * (4 - opp_escapes)
+                elif opp_ref in zone and opp_escapes <= 8 and post_blast_area >= 10:
+                    tactical_bonus += 130.0 + 18.0 * (9 - opp_escapes)
                     reason_parts.append(f"trap_opp_escapes={opp_escapes}")
-                elif dist <= 2 and opp_escapes <= 2:
-                    tactical_bonus += 70.0
-                    reason_parts.append("restrict_opp")
+                elif dist <= 2 and opp_escapes <= 6 and post_blast_area >= 12:
+                    tactical_bonus += 85.0 + 10.0 * (7 - opp_escapes)
+                    reason_parts.append(f"zone_opp_escapes={opp_escapes}")
 
         if tactical_bonus <= 0.0:
             continue

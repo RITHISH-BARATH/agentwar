@@ -106,6 +106,15 @@ class TestSearchStrategy(unittest.TestCase):
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertIn(res.direction, {"E", "NE", "SE"})
 
+    def test_prefers_interior_over_border_hugging_in_open_board(self) -> None:
+        world = _make_world(pos=(6, 3), opp=None, opp_start=(0, 8), trails=[(5, 4)])
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        dest = world.simulate_move(res.direction)  # type: ignore[arg-type]
+        self.assertIsNotNone(dest)
+        self.assertNotIn(dest[0], (0, 8))  # type: ignore[index]
+        self.assertNotIn(dest[1], (0, 8))  # type: ignore[index]
+
 
 if __name__ == "__main__":
     unittest.main()

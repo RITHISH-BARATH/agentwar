@@ -176,6 +176,13 @@ def _evaluate_leaf(
     elif bd > 0.0:
         bomb_pen = 90.0 * bd
 
+    border_pen = 0.0
+    mr, mc = divmod(my_pos, BOARD_SIZE)
+    if mr == 0 or mr == BOARD_SIZE - 1:
+        border_pen += weights.w_edge_penalty
+    if mc == 0 or mc == BOARD_SIZE - 1:
+        border_pen += weights.w_edge_penalty
+
     if opp_pos is not None:
         opp_deg = (_NEIGHBOR_MASKS[opp_pos] & ~blocked & ~(1 << my_pos)).bit_count()
         if opp_deg == 0:
@@ -191,9 +198,11 @@ def _evaluate_leaf(
         score += weights.w_mobility * (my_deg - 0.5 * opp_deg)
         score -= weights.w_bottleneck_penalty * narrow
         score += weights.w_centrality * _CENTRALITY[my_pos]
-        score += pickup_bonus - bomb_pen
+        score += pickup_bonus - bomb_pen - border_pen
         if my_deg == 1:
             score -= weights.w_one_exit_penalty
+        elif my_deg == 2:
+            score -= weights.w_two_exit_penalty
         return score
 
     my_reach, narrow = _bitmask_flood(my_pos, blocked)
@@ -206,9 +215,11 @@ def _evaluate_leaf(
     score -= weights.w_bottleneck_penalty * narrow
     score += weights.w_centrality * _CENTRALITY[my_pos]
     score -= 12.0 * threat_weights[my_pos]
-    score += pickup_bonus - bomb_pen
+    score += pickup_bonus - bomb_pen - border_pen
     if my_deg == 1:
         score -= weights.w_one_exit_penalty
+    elif my_deg == 2:
+        score -= weights.w_two_exit_penalty
     return score
 
 

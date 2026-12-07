@@ -175,6 +175,21 @@ class TestBombStrategy(unittest.TestCase):
         dest = world.simulate_move(res.direction)  # type: ignore[arg-type]
         self.assertNotIn(dest, blast_zone((4, 4)))
 
+    def test_offensive_bomb_zones_opponent_with_restricted_8way_escapes(self) -> None:
+        # Opponent at (1, 1) with trails/obstacles along row 2/col 2, we are at (2, 2) with bomb
+        # and wide-open escape SE/E/S.
+        _, _, world = _make_world(
+            pos=(2, 2),
+            opp=(1, 1),
+            opp_start=(1, 1),
+            obstacles=[(0, 2), (2, 0), (3, 0), (0, 3)],
+            trails=[(1, 2), (2, 1)],
+            has_bomb=True,
+            t=8,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=50.0)
+        self.assertIn(decision.countdown, (2, 3, 4, 5))
+
     def test_on_turn_does_not_waste_bomb_in_open_field_far_from_opp(self) -> None:
         start, state, _ = _make_world(
             pos=(2, 2),
