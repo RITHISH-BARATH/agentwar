@@ -152,17 +152,74 @@ class TestBombStrategy(unittest.TestCase):
         decision = evaluate_bomb_options(world, best_move_score=50.0)
         self.assertIn(decision.countdown, (2, 3, 4, 5))
 
-    def test_does_not_plant_bomb_when_opponent_is_far_away(self) -> None:
-        # Do not plant a bomb when the opponent is far away and cannot be killed.
-        _, _, world2 = _make_world(
+    def test_defensive_bomb_breaks_out_of_trailed_pocket(self) -> None:
+        # Trapped in <=10-cell pocket at (2, 2); bomb clears trails along row 3 / col 3
+        # while we escape safely to (0, 0)/(0, 1) outside 3x3 blast, reopening the board!
+        _, _, world = _make_world(
             pos=(2, 2),
             opp=(8, 8),
             trails=[(3, 1), (3, 2), (3, 3), (2, 3), (1, 3), (0, 3), (3, 0)],
             has_bomb=True,
             t=8,
         )
-        decision = evaluate_bomb_options(world2, best_move_score=20.0)
+        decision = evaluate_bomb_options(world, best_move_score=20.0)
+        self.assertIn(decision.countdown, (2, 3, 4, 5))
+        self.assertIn("defensive_breakout_gain=", decision.reason)
+
+    def test_defensive_bomb_rescues_one_legal_move_pocket(self) -> None:
+        # Only 1 legal move W=(2, 1) -> (1, 0) -> (0, 1) -> (0, 2) inside a 7-cell sealed pocket,
+        # while trails at (3, 1), (3, 2), (3, 3), (2, 3), (1, 3) block the rest of the board.
+        _, _, world = _make_world(
+            pos=(2, 2),
+            opp=(8, 8),
+            obstacles=[(1, 1), (1, 2)],
+            trails=[(3, 0), (3, 1), (3, 2), (3, 3), (2, 3), (1, 3), (0, 3)],
+            has_bomb=True,
+            t=10,
+        )
+        self.assertEqual(len(world.legal_moves()), 1)
+        decision = evaluate_bomb_options(world, best_move_score=10.0)
+        self.assertIn(decision.countdown, (2, 3, 4, 5))
+
+    def test_does_not_plant_defensive_bomb_when_obstacles_block_gain(self) -> None:
+        # Enclosed by permanent obstacles (not trails), so clearing 1 trail yields no real gain or escape.
+        _, _, world = _make_world(
+            pos=(1, 1),
+            opp=(8, 8),
+            obstacles=[(0, 2), (1, 2), (2, 2), (2, 1), (2, 0)],
+            trails=[(0, 0)],
+            has_bomb=True,
+            t=10,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=10.0)
         self.assertIsNone(decision.countdown)
+
+    def test_prefers_normal_move_when_not_trapped_even_near_trails(self) -> None:
+        # At (4, 4) with wide-open board (>14 reachable, >=3 legal moves), do not waste bomb defensively.
+        _, _, world = _make_world(
+            pos=(4, 4),
+            opp=(8, 8),
+            trails=[(3, 3), (3, 4)],
+            has_bomb=True,
+            t=8,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=60.0)
+        self.assertIsNone(decision.countdown)
+
+    def test_simultaneous_defensive_and_offensive_bomb_opportunity(self) -> None:
+        # Pocketed at (2, 2) with trails at (3, 0..3) and (2, 3) AND opp=(1, 3) trapped inside 3x3 blast
+        # while we escape safely via (2, 1) -> (1, 0) -> (0, 0) (dist >= 2 from opp).
+        _, _, world = _make_world(
+            pos=(2, 2),
+            opp=(1, 3),
+            opp_start=(1, 3),
+            obstacles=[(0, 2), (0, 3), (0, 4), (1, 4), (2, 4)],
+            trails=[(3, 0), (3, 1), (3, 2), (3, 3), (2, 3), (1, 2)],
+            has_bomb=True,
+            t=10,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=20.0)
+        self.assertIn(decision.countdown, (2, 3, 4, 5))
 
     def test_search_escapes_ply2_bomb_detonation(self) -> None:
         # Bomb at (4, 4) placed at t=4 with cd=3 -> explodes after movement on t=7 (turns_left=2 from t=6).
