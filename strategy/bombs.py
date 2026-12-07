@@ -67,7 +67,22 @@ def _can_survive_and_escape(
 
     def dfs(pos: Coord, depth: int, temp_trails: set[Coord]) -> Coord | None:
         if depth == 0:
-            return pos if pos not in zone else None
+            if pos in zone:
+                return None
+            # Verify at least 1 legal exit remains after escaping the blast so we don't die of NO_MOVES.
+            pr, pc = pos
+            for dr, dc in _DELTAS:
+                nx = (pr + dr, pc + dc)
+                if (
+                    world.in_bounds(nx[0], nx[1])
+                    and nx not in world.obstacles
+                    and nx not in base_trails
+                    and nx not in temp_trails
+                    and nx != bomb_pos
+                    and (world.opp is None or nx != world.opp)
+                ):
+                    return pos
+            return None
 
         r, c = pos
         # Order neighbors away from bomb center first for fast pruning.
@@ -222,11 +237,11 @@ def evaluate_bomb_options(
                 if opp_escapes == 0 and dist <= 1:
                     tactical_bonus += 50_000.0
                     reason_parts.append("forced_opp_elim")
-                elif opp_ref in zone and opp_escapes <= 8 and post_blast_area >= 10:
-                    tactical_bonus += 130.0 + 18.0 * (9 - opp_escapes)
+                elif opp_ref in zone and opp_escapes <= 10 and post_blast_area >= 8:
+                    tactical_bonus += 150.0 + 15.0 * (11 - opp_escapes)
                     reason_parts.append(f"trap_opp_escapes={opp_escapes}")
-                elif dist <= 2 and opp_escapes <= 6 and post_blast_area >= 12:
-                    tactical_bonus += 85.0 + 10.0 * (7 - opp_escapes)
+                elif dist <= 2 and opp_escapes <= 6 and post_blast_area >= 10:
+                    tactical_bonus += 95.0 + 10.0 * (7 - opp_escapes)
                     reason_parts.append(f"zone_opp_escapes={opp_escapes}")
 
         if tactical_bonus <= 0.0:

@@ -115,6 +115,32 @@ class TestSearchStrategy(unittest.TestCase):
         self.assertNotIn(dest[0], (0, 8))  # type: ignore[index]
         self.assertNotIn(dest[1], (0, 8))  # type: ignore[index]
 
+    def test_collects_center_bomb_pickup_when_adjacent_and_safe(self) -> None:
+        # At (3, 4) with pickup=True at (4, 4), depth-3 search must step onto (4, 4)
+        # even though subsequent plies move off (4, 4).
+        start = StartInfo(
+            match_id="pickup-test",
+            resume_token="r",
+            you="A",
+            size=9,
+            pos=(3, 4),
+            opp_start=(8, 8),
+            obstacles=[],
+            turn_timeout_ms=3000,
+            max_strikes=3,
+        )
+        board = BoardState.from_start(size=9, you="A", pos=(3, 4), opp_start=(8, 8), obstacles=[])
+        board.update_from_turn(
+            t=6, pos=(3, 4), opp=None, trails=[], pickup=True, has_bomb=False, placed=None, strikes=0
+        )
+        state = TurnState(
+            t=6, pos=(3, 4), opp=None, trails=[], pickup=True, has_bomb=False, placed=None, strikes=0, deadline_ms=3000, board=board
+        )
+        world = WorldModel.from_start(start)
+        world.update_from_turn(state)
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertEqual(res.direction, "S")  # (3, 4) -> (4, 4)
+
 
 if __name__ == "__main__":
     unittest.main()
