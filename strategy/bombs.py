@@ -177,12 +177,18 @@ def evaluate_bomb_options(
     zone = blast_zone(bomb_pos, world.size)
     cleared_trails = len(world.trails & zone)
 
-    if current_reachable is None:
-        current_reachable = _count_post_blast_reachable(world, bomb_pos, (-99, -99))
-
     opp_ref: Coord | None = world.opp
     if opp_ref is None and len(world.opp_reachable) == 1:
         opp_ref = next(iter(world.opp_reachable))
+
+    # Fast exit: if no trails can be cleared and no localized opponent is near, keep the bomb.
+    if cleared_trails == 0 and (
+        opp_ref is None or max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1])) > 6
+    ):
+        return BombDecision(countdown=None, score=best_move_score, reason="no_tactical_target")
+
+    if current_reachable is None:
+        current_reachable = _count_post_blast_reachable(world, bomb_pos, (-99, -99))
 
     best_cd: BombCountdown | None = None
     best_score = best_move_score

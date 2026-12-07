@@ -63,3 +63,32 @@ Edit `play.py` and implement:
 While `play.py` is running, open `http://127.0.0.1:3000` (or the port logged at startup) to inspect:
 - 9x9 grid with bright 5x5 fog-of-war vision box and dimmed remembered trails/cells
 - Turn scrubber, HUD (turn, strikes, bomb status, match result), and live event log
+
+## Competitive Agent Architecture (`strategy/`)
+
+`play.py` delegates to the modular `strategy/` package while leaving `client/` untouched:
+- `strategy/world.py`: 9x9 fog-of-war `WorldModel` with cell staleness and opponent reachable belief set.
+- `strategy/territory.py`: 8-way BFS flood-fill, mobility, bottleneck/pocket detection, and Voronoi territory.
+- `strategy/evaluation.py`: Configurable `StrategyWeights` and 1-ply scoring fallback.
+- `strategy/opponent.py`: Multi-turn opponent reachability prediction and collision/threat map.
+- `strategy/search.py`: Time-bounded iterative-deepening 81-bit bitmask Minimax (Alpha-Beta) and lookahead search.
+- `strategy/bombs.py`: Escape-verified offensive/defensive bomb evaluation and active blast-zone avoidance.
+
+## Offline Tests & Benchmarks
+
+```bash
+# Syntax check
+.venv/bin/python -m py_compile play.py client/*.py strategy/*.py tests/*.py
+
+# Run all unit & stress tests
+.venv/bin/python -m unittest discover -s tests -v
+
+# Run Phase 1-5 benchmark comparison & latency check
+.venv/bin/python -m tests.benchmark_phase5
+```
+
+## Tournament Launch
+
+```bash
+TEAM_TOKEN=<your-team-token> SERVER_URL=ws://<host>:<port>/ws/agent .venv/bin/python play.py
+```

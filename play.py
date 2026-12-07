@@ -101,34 +101,37 @@ def on_turn(
     match_state["turns"] = state.t
     world: WorldModel | None = match_state.get("world")
     if world is None:
-        # Fallback if on_turn is called without setup_match
         legal = safe_legal_moves(state)
         return move(legal[0]) if legal else move("N")
 
-    world.update_from_turn(state)
-    weights: StrategyWeights = match_state.get("weights", StrategyWeights())
-    budget_ms = _compute_turn_budget_ms(state, match_state)
-    search_res = choose_search_move(
-        world,
-        weights=weights,
-        max_depth=3,
-        time_budget_ms=budget_ms,
-    )
-
-    if state.has_bomb and state.placed is None:
-        bomb_decision = evaluate_bomb_options(
+    try:
+        world.update_from_turn(state)
+        weights: StrategyWeights = match_state.get("weights", StrategyWeights())
+        budget_ms = _compute_turn_budget_ms(state, match_state)
+        search_res = choose_search_move(
             world,
-            best_move_score=search_res.score,
+            weights=weights,
+            max_depth=3,
+            time_budget_ms=budget_ms,
         )
-        if bomb_decision.countdown is not None:
-            return place_bomb(bomb_decision.countdown)
 
-    if search_res.direction is not None:
-        return move(search_res.direction)
+        if state.has_bomb and state.placed is None:
+            bomb_decision = evaluate_bomb_options(
+                world,
+                best_move_score=search_res.score,
+            )
+            if bomb_decision.countdown is not None:
+                return place_bomb(bomb_decision.countdown)
 
-    best_dir, _ = choose_best_move(world, weights=weights)
-    if best_dir is not None:
-        return move(best_dir)
+        if search_res.direction is not None:
+            return move(search_res.direction)
+
+        best_dir, _ = choose_best_move(world, weights=weights)
+        if best_dir is not None:
+            return move(best_dir)
+    except Exception:
+        # Never crash or forfeit a turn on unexpected state/edge-case errors.
+        pass
 
     legal = safe_legal_moves(state)
     if not legal:

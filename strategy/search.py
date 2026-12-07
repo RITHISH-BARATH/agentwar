@@ -97,8 +97,8 @@ def _bitmask_flood(start: int, blocked: int) -> tuple[int, int]:
     return visited, narrow
 
 
-def _bitmask_voronoi(my_pos: int, opp_pos: int, blocked: int) -> tuple[int, int, int, int]:
-    """Simultaneous wave-front BFS returning `(my_area, opp_area, my_vor, opp_vor)`."""
+def _bitmask_voronoi(my_pos: int, opp_pos: int, blocked: int) -> tuple[int, int, int, int, int, int]:
+    """Simultaneous wave-front BFS returning `(my_area, opp_area, my_vor, opp_vor, my_reach_mask, narrow)`."""
     my_vis = 1 << my_pos
     opp_vis = 1 << opp_pos
     my_f = my_vis
@@ -134,9 +134,9 @@ def _bitmask_voronoi(my_pos: int, opp_pos: int, blocked: int) -> tuple[int, int,
         my_f = next_my
         opp_f = next_opp
 
-    my_reach, _ = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
+    my_reach, narrow = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
     opp_reach, _ = _bitmask_flood(opp_pos, blocked | (1 << my_pos))
-    return my_reach.bit_count(), opp_reach.bit_count(), my_vor, opp_vor
+    return my_reach.bit_count(), opp_reach.bit_count(), my_vor, opp_vor, my_reach, narrow
 
 
 def _evaluate_leaf(
@@ -176,8 +176,9 @@ def _evaluate_leaf(
         opp_deg = (_NEIGHBOR_MASKS[opp_pos] & ~blocked & ~(1 << my_pos)).bit_count()
         if opp_deg == 0:
             return 90_000.0 - bomb_pen
-        my_area, opp_area, my_vor, opp_vor = _bitmask_voronoi(my_pos, opp_pos, blocked)
-        my_reach, narrow = _bitmask_flood(my_pos, blocked | (1 << opp_pos))
+        my_area, opp_area, my_vor, opp_vor, my_reach, narrow = _bitmask_voronoi(
+            my_pos, opp_pos, blocked
+        )
         known_safe = (my_reach & seen_mask).bit_count()
         uncertain = my_area - known_safe
 
@@ -287,17 +288,15 @@ class _Searcher:
         if cached is not None:
             return cached
 
-        my_moves = _ordered_moves(my_pos, opp_pos, blocked)
-        opp_moves = _ordered_moves(opp_pos, my_pos, blocked)
-
-        if not my_moves and not opp_moves:
-            return 0.0
-        if not my_moves:
-            return -100_000.0 + ply * 100.0
-        if not opp_moves:
-            return 100_000.0 - ply * 100.0
-
         if depth_left <= 0:
+            my_mask = _NEIGHBOR_MASKS[my_pos] & ~blocked & ~(1 << opp_pos)
+            opp_mask = _NEIGHBOR_MASKS[opp_pos] & ~blocked & ~(1 << my_pos)
+            if not my_mask and not opp_mask:
+                return 0.0
+            if not my_mask:
+                return -100_000.0 + ply * 100.0
+            if not opp_mask:
+                return 100_000.0 - ply * 100.0
             val = _evaluate_leaf(
                 my_pos,
                 opp_pos,
@@ -310,6 +309,16 @@ class _Searcher:
             )
             self.tt[key] = val
             return val
+
+        my_moves = _ordered_moves(my_pos, opp_pos, blocked)
+        opp_moves = _ordered_moves(opp_pos, my_pos, blocked)
+
+        if not my_moves and not opp_moves:
+            return 0.0
+        if not my_moves:
+            return -100_000.0 + ply * 100.0
+        if not opp_moves:
+            return 100_000.0 - ply * 100.0
 
         best = float("-inf")
         for m in my_moves:
@@ -355,11 +364,9 @@ class _Searcher:
         if cached is not None:
             return cached
 
-        my_moves = _ordered_moves(my_pos, None, blocked)
-        if not my_moves:
-            return -100_000.0 + ply * 100.0
-
         if depth_left <= 0:
+            if not (_NEIGHBOR_MASKS[my_pos] & ~blocked):
+                return -100_000.0 + ply * 100.0
             val = _evaluate_leaf(
                 my_pos,
                 None,
@@ -372,6 +379,10 @@ class _Searcher:
             )
             self.tt[key] = val
             return val
+
+        my_moves = _ordered_moves(my_pos, None, blocked)
+        if not my_moves:
+            return -100_000.0 + ply * 100.0
 
         best = float("-inf")
         next_blocked = blocked | (1 << my_pos)
