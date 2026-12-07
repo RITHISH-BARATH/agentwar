@@ -141,6 +141,31 @@ class TestSearchStrategy(unittest.TestCase):
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertEqual(res.direction, "S")  # (3, 4) -> (4, 4)
 
+    def test_does_not_enter_one_exit_pickup_trap_d52baaa8_t6(self) -> None:
+        # At (5, 3), NE -> (4, 4) has pickup=True but only 1 exit (3, 5) while SE -> (6, 4) is open.
+        start = StartInfo(
+            match_id="d52baaa8-t6",
+            resume_token="r",
+            you="A",
+            size=9,
+            pos=(5, 3),
+            opp_start=(1, 1),
+            obstacles=[(3, 3), (3, 4), (5, 4), (5, 5)],
+            turn_timeout_ms=3000,
+            max_strikes=3,
+        )
+        board = BoardState.from_start(size=9, you="A", pos=(5, 3), opp_start=(1, 1), obstacles=start.obstacles)
+        board.update_from_turn(
+            t=6, pos=(5, 3), opp=None, trails=[(4, 3), (4, 5)], pickup=True, has_bomb=False, placed=None, strikes=0
+        )
+        state = TurnState(
+            t=6, pos=(5, 3), opp=None, trails=[(4, 3), (4, 5)], pickup=True, has_bomb=False, placed=None, strikes=0, deadline_ms=3000, board=board
+        )
+        world = WorldModel.from_start(start)
+        world.update_from_turn(state)
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertNotEqual(res.direction, "NE")
+
 
 if __name__ == "__main__":
     unittest.main()

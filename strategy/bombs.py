@@ -43,9 +43,11 @@ def active_bomb_danger(world: WorldModel) -> dict[Coord, float]:
 
     placed = world.placed
     if placed.cd is not None:
-        turns_left = min(placed.cd, max(1, (placed.pt + placed.cd) - world.turn))
+        # Per Figure 9: bomb placed on pt with cd explodes after movement on turn (pt + cd).
+        turns_left = min(placed.cd, max(1, (placed.pt + placed.cd) - world.turn + 1))
     else:
-        turns_left = max(1, (placed.pt + 2) - world.turn)
+        # Opponent bomb: earliest possible cd is 2 -> explodes after movement on turn (pt + 2).
+        turns_left = max(1, (placed.pt + 2) - world.turn + 1)
 
     zone = blast_zone(placed.pos, world.size)
     # Urgent danger when detonation can happen after this turn's move (turns_left == 1).
@@ -107,10 +109,10 @@ def _can_survive_and_escape(
         )
 
         for nxt in candidates:
-            # On ply 1, avoid relying solely on a square where an adjacent opponent could collide
-            # and pin us inside our own blast zone.
+            # On ply 1, never rely on a square where a nearby opponent can step/collide
+            # during the placement turn and trap us inside our own blast zone.
             if depth == turns_left and world.opp is not None:
-                if max(abs(nxt[0] - world.opp[0]), abs(nxt[1] - world.opp[1])) <= 1 and len(candidates) > 1:
+                if max(abs(nxt[0] - world.opp[0]), abs(nxt[1] - world.opp[1])) <= 1:
                     continue
             temp_trails.add(pos)
             escaped = dfs(nxt, depth - 1, temp_trails)

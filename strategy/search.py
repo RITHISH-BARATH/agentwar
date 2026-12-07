@@ -148,17 +148,18 @@ def _compute_pickup_bonus(
     my_reach: int,
     pickup_idx: int | None,
     collected_bomb: bool,
+    my_deg: int,
 ) -> float:
-    if pickup_idx is None:
+    if pickup_idx is None or my_deg <= 1:
         return 0.0
     if collected_bomb or my_pos == pickup_idx:
-        return 80.0
+        return 40.0
     if not (my_reach & (1 << pickup_idx)):
         return 0.0
     mr, mc = divmod(my_pos, BOARD_SIZE)
     pr, pc = divmod(pickup_idx, BOARD_SIZE)
     dist = max(abs(mr - pr), abs(mc - pc))
-    return max(0.0, 12.0 * (5 - dist))
+    return max(0.0, 6.0 * (5 - dist))
 
 
 def _evaluate_leaf(
@@ -198,7 +199,7 @@ def _evaluate_leaf(
         my_area, opp_area, my_vor, opp_vor, my_reach, narrow = _bitmask_voronoi(
             my_pos, opp_pos, blocked
         )
-        pickup_bonus = _compute_pickup_bonus(my_pos, my_reach, pickup_idx, collected_bomb)
+        pickup_bonus = _compute_pickup_bonus(my_pos, my_reach, pickup_idx, collected_bomb, my_deg)
 
         score = 0.0
         score += weights.w_reachable * (my_area - 0.55 * opp_area)
@@ -215,7 +216,7 @@ def _evaluate_leaf(
 
     my_reach, narrow = _bitmask_flood(my_pos, blocked)
     my_area = my_reach.bit_count()
-    pickup_bonus = _compute_pickup_bonus(my_pos, my_reach, pickup_idx, collected_bomb)
+    pickup_bonus = _compute_pickup_bonus(my_pos, my_reach, pickup_idx, collected_bomb, my_deg)
 
     score = 0.0
     score += weights.w_reachable * my_area
@@ -446,7 +447,10 @@ class _Searcher:
         best = float("-inf")
         next_blocked = blocked | (1 << my_pos)
         for m in my_moves:
+            m_deg = (_NEIGHBOR_MASKS[m] & ~next_blocked).bit_count()
             step_penalty = 12.0 * self.threat_weights[m]
+            if m_deg <= 1:
+                step_penalty += 55.0
             next_collected = collected_bomb or (self.pickup_idx is not None and m == self.pickup_idx)
             val = self.search_single_agent(m, next_blocked, ply + 1, depth_left - 1, next_collected) - step_penalty
             if val > best:
@@ -499,9 +503,9 @@ def choose_search_move(
     if world.placed is not None:
         placed = world.placed
         if placed.cd is not None:
-            bomb_det_ply = min(placed.cd, max(1, (placed.pt + placed.cd) - world.turn))
+            bomb_det_ply = min(placed.cd, max(1, (placed.pt + placed.cd) - world.turn + 1))
         else:
-            bomb_det_ply = max(1, (placed.pt + 2) - world.turn)
+            bomb_det_ply = max(1, (placed.pt + 2) - world.turn + 1)
         for zc in blast_zone(placed.pos, world.size):
             bomb_zone_mask |= 1 << _coord_to_idx(zc)
 
@@ -585,10 +589,13 @@ def choose_search_move(
                     if bomb_danger[m] >= 0.99:
                         val = -80_000.0
                     else:
+                        m_deg = (_NEIGHBOR_MASKS[m] & ~next_b).bit_count()
                         step_penalty = 12.0 * threat_weights[m] + 40.0 * bomb_danger[m]
+                        if m_deg <= 1:
+                            step_penalty += 55.0
                         root_collected = pickup_idx is not None and m == pickup_idx
                         val = searcher.search_single_agent(m, next_b, 1, depth - 1, root_collected) - step_penalty
-                        if root_collected:
+                        if root_collected and m_deg >= 2:
                             val += 8.0
                     if val > cur_best_score:
                         cur_best_score = val

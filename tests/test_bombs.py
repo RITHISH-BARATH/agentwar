@@ -78,23 +78,31 @@ class TestBombStrategy(unittest.TestCase):
         self.assertEqual(len(center), 9)
 
     def test_active_bomb_danger_handles_known_and_unknown_countdowns(self) -> None:
-        # Opponent bomb placed at turn 4 at (4, 4), current turn is 5 -> earliest detonate is 6 (turns_left=1).
-        _, _, world_opp = _make_world(
+        # Opponent bomb placed at turn 4 at (4, 4); earliest detonation is after movement on t=6.
+        # At t=5: 2 moves left (t=5, t=6) -> danger = 0.25. At t=6: 1 move left -> urgent danger = 1.0.
+        _, _, world_t5 = _make_world(
             pos=(4, 5),
             placed=PlacedBomb(pos=(4, 4), pt=4, cd=None),
             t=5,
         )
-        danger = active_bomb_danger(world_opp)
+        self.assertEqual(active_bomb_danger(world_t5)[(4, 5)], 0.25)
+
+        _, _, world_t6 = _make_world(
+            pos=(4, 5),
+            placed=PlacedBomb(pos=(4, 4), pt=4, cd=None),
+            t=6,
+        )
+        danger = active_bomb_danger(world_t6)
         self.assertEqual(danger[(4, 5)], 1.0)
         self.assertNotIn((4, 6), danger)
 
     def test_search_escapes_imminent_blast_zone(self) -> None:
-        # Opponent bomb at (4, 4) placed at t=4; now t=5 -> must exit 3x3 blast zone this turn!
+        # Opponent bomb at (4, 4) placed at t=4; now t=6 -> earliest blast is end of t=6!
         _, _, world = _make_world(
             pos=(4, 5),
             opp=(8, 8),
             placed=PlacedBomb(pos=(4, 4), pt=4, cd=None),
-            t=5,
+            t=6,
         )
         res = choose_search_move(world, max_depth=2, time_budget_ms=150.0)
         self.assertIsNotNone(res.direction)
@@ -110,6 +118,21 @@ class TestBombStrategy(unittest.TestCase):
             obstacles=[(1, 0), (1, 1), (1, 2), (0, 2)],
             has_bomb=True,
             t=5,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=0.0)
+        self.assertIsNone(decision.countdown)
+
+    def test_never_places_bomb_when_only_escape_is_opp_adjacent_d52baaa8_t12(self) -> None:
+        # Reproduces match d52baaa8 Turn 12: pos=(4, 1), opp=(4, 0), only legal move SW=(5, 0).
+        # Because opp=(4, 0) can step onto (5, 0) during placement, placing a bomb traps us at (4, 1).
+        _, _, world = _make_world(
+            pos=(4, 1),
+            opp=(4, 0),
+            opp_start=(4, 0),
+            obstacles=[(3, 1), (3, 3), (3, 4), (5, 4), (5, 5), (5, 7)],
+            trails=[(3, 0), (3, 2), (4, 2), (5, 1), (5, 2)],
+            has_bomb=True,
+            t=12,
         )
         decision = evaluate_bomb_options(world, best_move_score=0.0)
         self.assertIsNone(decision.countdown)
@@ -142,7 +165,7 @@ class TestBombStrategy(unittest.TestCase):
         self.assertIsNone(decision.countdown)
 
     def test_search_escapes_ply2_bomb_detonation(self) -> None:
-        # Bomb at (4, 4) placed at t=4 with cd=3 -> detonates at t=7 (turns_left=2 from t=5).
+        # Bomb at (4, 4) placed at t=4 with cd=3 -> explodes after movement on t=7 (turns_left=2 from t=6).
         # At (4, 6), moving W into (4, 5) leaves us inside blast_zone on ply 2 if we get stuck,
         # whereas moving E to (4, 7) is safely outside.
         _, _, world = _make_world(
@@ -150,7 +173,7 @@ class TestBombStrategy(unittest.TestCase):
             opp=(8, 8),
             obstacles=[(3, 5), (5, 5), (3, 6), (5, 6)],
             placed=PlacedBomb(pos=(4, 4), pt=4, cd=3),
-            t=5,
+            t=6,
         )
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertIsNotNone(res.direction)

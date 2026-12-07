@@ -110,7 +110,7 @@ class TestStressAndReliability(unittest.TestCase):
             opp=None,
             opp_start=(8, 8),
             placed=PlacedBomb(pos=(4, 4), pt=4, cd=None),
-            t=5,
+            t=6,
         )
         act = play.on_turn(state, m_state, {})
         self.assertEqual(act.kind, "MOVE")
