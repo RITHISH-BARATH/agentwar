@@ -219,18 +219,14 @@ def evaluate_bomb_options(
         tactical_bonus = 0.0
         reason_parts: list[str] = []
 
-        # Kill / high-probability trap check (opponent gets cd + 1 moves).
-        dist = max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1]))
+        # Kill / genuine trap check (opponent gets cd + 1 moves).
         opp_escapes = _opp_escape_count(world, opp_ref, bomb_pos, cd + 1)
         if opp_escapes == 0 and opp_ref in zone:
             tactical_bonus += 50_000.0
             reason_parts.append("forced_opp_elim")
-        elif opp_ref in zone and opp_escapes <= 3 and post_blast_area >= 6:
-            tactical_bonus += 250.0 + 40.0 * (4 - opp_escapes)
+        elif opp_ref in zone and opp_escapes <= 2 and post_blast_area >= 8:
+            tactical_bonus += 250.0 + 50.0 * (3 - opp_escapes)
             reason_parts.append(f"kill_trap_escapes={opp_escapes}")
-        elif dist <= 2 and opp_escapes <= 1 and post_blast_area >= 8:
-            tactical_bonus += 160.0
-            reason_parts.append(f"tight_kill_escapes={opp_escapes}")
 
         if tactical_bonus <= 0.0:
             continue

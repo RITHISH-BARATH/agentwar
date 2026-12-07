@@ -150,16 +150,19 @@ def _compute_pickup_bonus(
     collected_bomb: bool,
     my_deg: int,
 ) -> float:
-    if pickup_idx is None or my_deg <= 1:
+    """Opportunistic pickup bonus: never chase across the board or into tight pockets."""
+    if pickup_idx is None or my_deg <= 2:
         return 0.0
     if collected_bomb or my_pos == pickup_idx:
-        return 40.0
+        return 14.0
     if not (my_reach & (1 << pickup_idx)):
         return 0.0
     mr, mc = divmod(my_pos, BOARD_SIZE)
     pr, pc = divmod(pickup_idx, BOARD_SIZE)
     dist = max(abs(mr - pr), abs(mc - pc))
-    return max(0.0, 6.0 * (5 - dist))
+    if dist > 3:
+        return 0.0
+    return max(0.0, 2.5 * (4 - dist))
 
 
 def _evaluate_leaf(
@@ -450,7 +453,7 @@ class _Searcher:
             m_deg = (_NEIGHBOR_MASKS[m] & ~next_blocked).bit_count()
             step_penalty = 12.0 * self.threat_weights[m]
             if m_deg <= 1:
-                step_penalty += 55.0
+                step_penalty += self.weights.w_one_exit_penalty
             next_collected = collected_bomb or (self.pickup_idx is not None and m == self.pickup_idx)
             val = self.search_single_agent(m, next_blocked, ply + 1, depth_left - 1, next_collected) - step_penalty
             if val > best:
@@ -572,12 +575,15 @@ def choose_search_move(
                                 val = searcher.search_two_player(
                                     n_my, n_opp, n_blocked, 1, depth - 1, alpha, beta, root_collected
                                 )
-                                if root_collected:
-                                    val += 8.0
                                 if val < worst:
                                     worst = val
                                 if worst <= alpha:
                                     break
+                            m_deg = (_NEIGHBOR_MASKS[m] & ~next_b & ~other_bit).bit_count()
+                            if m_deg <= 1:
+                                worst -= resolved_weights.w_one_exit_penalty
+                            elif root_collected and m_deg >= 3:
+                                worst += 14.0
                             worst -= 40.0 * bomb_danger[m]
                         if worst > cur_best_score:
                             cur_best_score = worst
@@ -592,11 +598,11 @@ def choose_search_move(
                         m_deg = (_NEIGHBOR_MASKS[m] & ~next_b).bit_count()
                         step_penalty = 12.0 * threat_weights[m] + 40.0 * bomb_danger[m]
                         if m_deg <= 1:
-                            step_penalty += 55.0
+                            step_penalty += resolved_weights.w_one_exit_penalty
                         root_collected = pickup_idx is not None and m == pickup_idx
                         val = searcher.search_single_agent(m, next_b, 1, depth - 1, root_collected) - step_penalty
-                        if root_collected and m_deg >= 2:
-                            val += 8.0
+                        if root_collected and m_deg >= 3:
+                            val += 14.0
                     if val > cur_best_score:
                         cur_best_score = val
                         cur_best_dir = d

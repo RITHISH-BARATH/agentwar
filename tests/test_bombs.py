@@ -195,6 +195,18 @@ class TestBombStrategy(unittest.TestCase):
         decision = evaluate_bomb_options(world, best_move_score=50.0)
         self.assertIn(decision.countdown, (2, 3, 4, 5))
 
+    def test_does_not_plant_when_opponent_nearby_with_many_escapes(self) -> None:
+        # Opponent at (3, 3) is inside blast zone of (4, 4), but has open board with many escapes.
+        _, _, world = _make_world(
+            pos=(4, 4),
+            opp=(3, 3),
+            opp_start=(3, 3),
+            has_bomb=True,
+            t=8,
+        )
+        decision = evaluate_bomb_options(world, best_move_score=60.0)
+        self.assertIsNone(decision.countdown)
+
     def test_on_turn_does_not_waste_bomb_in_open_field_far_from_opp(self) -> None:
         start, state, _ = _make_world(
             pos=(2, 2),

@@ -21,8 +21,8 @@ class StrategyWeights:
     w_mobility: float = 3.0
     w_next_mobility: float = 1.5
     w_zero_exit_penalty: float = 10000.0
-    w_one_exit_penalty: float = 55.0
-    w_two_exit_penalty: float = 10.0
+    w_one_exit_penalty: float = 75.0
+    w_two_exit_penalty: float = 14.0
     w_bottleneck_penalty: float = 0.6
     w_pocket_loss_penalty: float = 60.0
     w_voronoi: float = 1.5

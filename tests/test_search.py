@@ -166,6 +166,46 @@ class TestSearchStrategy(unittest.TestCase):
         res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
         self.assertNotEqual(res.direction, "NE")
 
+    def test_does_not_detour_into_tight_pocket_for_far_pickup(self) -> None:
+        # At (8, 1) with pickup=True at (4, 4) (dist=4) and open space to E=(8, 2) / NE=(7, 2),
+        # must not take a cramped 2-exit detour just to chase the far bomb.
+        start = StartInfo(
+            match_id="no-detour",
+            resume_token="r",
+            you="A",
+            size=9,
+            pos=(8, 1),
+            opp_start=(0, 8),
+            obstacles=[(7, 0), (8, 0)],
+            turn_timeout_ms=3000,
+            max_strikes=3,
+        )
+        board = BoardState.from_start(size=9, you="A", pos=(8, 1), opp_start=(0, 8), obstacles=start.obstacles)
+        board.update_from_turn(
+            t=10, pos=(8, 1), opp=None, trails=[(7, 1)], pickup=True, has_bomb=False, placed=None, strikes=0
+        )
+        state = TurnState(
+            t=10, pos=(8, 1), opp=None, trails=[(7, 1)], pickup=True, has_bomb=False, placed=None, strikes=0, deadline_ms=3000, board=board
+        )
+        world = WorldModel.from_start(start)
+        world.update_from_turn(state)
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertIsNotNone(res.direction)
+        self.assertIn(res.direction, {"E", "NE"})
+
+    def test_avoids_one_exit_border_tunnel_against_visible_opp_13fe835b_t19(self) -> None:
+        # Reproduces match 13fe835b Turn 19: pos=(5, 7), opp=(4, 5), legal=['NE', 'SW', 'W'].
+        # NE -> (4, 8) is a 1-exit border tunnel; SW -> (6, 6) preserves open mobility.
+        world = _make_world(
+            pos=(5, 7),
+            opp=(4, 5),
+            opp_start=(4, 5),
+            trails=[(4, 6), (4, 7), (5, 8), (6, 7), (6, 8)],
+            t=19,
+        )
+        res = choose_search_move(world, max_depth=3, time_budget_ms=150.0)
+        self.assertNotEqual(res.direction, "NE")
+
 
 if __name__ == "__main__":
     unittest.main()
