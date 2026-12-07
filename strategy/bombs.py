@@ -107,9 +107,11 @@ def _can_survive_and_escape(
         )
 
         for nxt in candidates:
-            # Moving off `pos` leaves a trail on `pos` unless `pos == bomb_pos` on turn 0?
-            # Note: placing a bomb does not leave a trail, but moving off `bomb_pos` on turn 1
-            # leaves `bomb_pos` blocked anyway (placed bomb is impassable).
+            # On ply 1, avoid relying solely on a square where an adjacent opponent could collide
+            # and pin us inside our own blast zone.
+            if depth == turns_left and world.opp is not None:
+                if max(abs(nxt[0] - world.opp[0]), abs(nxt[1] - world.opp[1])) <= 1 and len(candidates) > 1:
+                    continue
             temp_trails.add(pos)
             escaped = dfs(nxt, depth - 1, temp_trails)
             temp_trails.remove(pos)
@@ -190,20 +192,14 @@ def evaluate_bomb_options(
 
     bomb_pos = world.pos
     zone = blast_zone(bomb_pos, world.size)
-    cleared_trails = len(world.trails & zone)
 
     opp_ref: Coord | None = world.opp
     if opp_ref is None and len(world.opp_reachable) == 1:
         opp_ref = next(iter(world.opp_reachable))
 
-    # Fast exit: if no trails can be cleared and no localized opponent is near, keep the bomb.
-    if cleared_trails == 0 and (
-        opp_ref is None or max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1])) > 6
-    ):
-        return BombDecision(countdown=None, score=best_move_score, reason="no_tactical_target")
-
-    if current_reachable is None:
-        current_reachable = _count_post_blast_reachable(world, bomb_pos, (-99, -99))
+    # Plant the bomb ONLY if a localized opponent is close enough to be killed/trapped.
+    if opp_ref is None or max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1])) > 2:
+        return BombDecision(countdown=None, score=best_move_score, reason="opp_not_killable")
 
     best_cd: BombCountdown | None = None
     best_score = best_move_score
@@ -221,33 +217,23 @@ def evaluate_bomb_options(
         tactical_bonus = 0.0
         reason_parts: list[str] = []
 
-        # 1. Defensive / breakout value: clearing trails opens a larger region or rescues low-mobility state.
-        area_gain = post_blast_area - current_reachable
-        low_mobility = len(world.legal_moves()) <= 2
-        if (current_reachable <= 18 or low_mobility) and cleared_trails >= 1 and area_gain >= 2:
-            tactical_bonus += 60.0 + 6.0 * area_gain
-            reason_parts.append(f"escape_gain={area_gain}")
-
-        # 2. Offensive / zoning value: opponent is near blast zone with restricted escapes.
-        if opp_ref is not None:
-            dist = max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1]))
-            if dist <= cd + 2:
-                # Opponent moves on placement turn pt as well as pt+1..pt+cd -> cd + 1 moves.
-                opp_escapes = _opp_escape_count(world, opp_ref, bomb_pos, cd + 1)
-                if opp_escapes == 0 and dist <= 1:
-                    tactical_bonus += 50_000.0
-                    reason_parts.append("forced_opp_elim")
-                elif opp_ref in zone and opp_escapes <= 10 and post_blast_area >= 8:
-                    tactical_bonus += 150.0 + 15.0 * (11 - opp_escapes)
-                    reason_parts.append(f"trap_opp_escapes={opp_escapes}")
-                elif dist <= 2 and opp_escapes <= 6 and post_blast_area >= 10:
-                    tactical_bonus += 95.0 + 10.0 * (7 - opp_escapes)
-                    reason_parts.append(f"zone_opp_escapes={opp_escapes}")
+        # Kill / high-probability trap check (opponent gets cd + 1 moves).
+        dist = max(abs(opp_ref[0] - bomb_pos[0]), abs(opp_ref[1] - bomb_pos[1]))
+        opp_escapes = _opp_escape_count(world, opp_ref, bomb_pos, cd + 1)
+        if opp_escapes == 0 and opp_ref in zone:
+            tactical_bonus += 50_000.0
+            reason_parts.append("forced_opp_elim")
+        elif opp_ref in zone and opp_escapes <= 3 and post_blast_area >= 6:
+            tactical_bonus += 250.0 + 40.0 * (4 - opp_escapes)
+            reason_parts.append(f"kill_trap_escapes={opp_escapes}")
+        elif dist <= 2 and opp_escapes <= 1 and post_blast_area >= 8:
+            tactical_bonus += 160.0
+            reason_parts.append(f"tight_kill_escapes={opp_escapes}")
 
         if tactical_bonus <= 0.0:
             continue
 
-        # Prefer shorter countdowns slightly so opponent has less time to react.
+        # Prefer shorter countdowns so opponent has less time to escape.
         candidate_score = best_move_score + tactical_bonus - (cd - 2) * 2.0
         if candidate_score > best_score:
             best_score = candidate_score

@@ -129,24 +129,8 @@ class TestBombStrategy(unittest.TestCase):
         decision = evaluate_bomb_options(world, best_move_score=50.0)
         self.assertIn(decision.countdown, (2, 3, 4, 5))
 
-    def test_defensive_bomb_clears_trails_to_escape_pocket(self) -> None:
-        # We are at (1, 1) inside a small pocket walled by trails at (2, 0), (2, 1), (2, 2), (0, 2), (1, 2).
-        # Placing a bomb at (1, 1) clears those trails and opens the board while we step to (0, 1) -> (0, 0) -> ... wait:
-        # We must survive `cd` steps AND be outside 3x3 blast on turn `cd`, OR wait:
-        # If pocket has (0,0),(0,1),(1,0),(1,1), can we exit 3x3 BEFORE blast?
-        # If (0, 2) is a trail and (2, 2) is a trail, we can't exit 3x3 before blast unless there's a corridor outside 3x3!
-        # Let's give a 3-cell corridor inside pocket leading to (0, 3) outside 3x3 of (1, 2),
-        # where trails at (2, 1), (2, 2), (2, 3) block the rest of the board!
-        _, _, world = _make_world(
-            pos=(1, 2),
-            opp=(8, 8),
-            obstacles=[(0, 0), (1, 0)],
-            trails=[(2, 1), (2, 2), (2, 3), (0, 4), (1, 4), (2, 4), (2, 0)],
-            has_bomb=True,
-            t=8,
-        )
-        # Note: from (1, 2), (0, 3) is NOT in blast_zone((1, 2))? Wait: |0-1|=1, |3-2|=1 -> (0,3) IS in 3x3.
-        # (0, 4) is outside, blocked. So pocket must reach row/col outside 3x3, e.g. bomb at (2, 2) while we escape to (0, 1).
+    def test_does_not_plant_bomb_when_opponent_is_far_away(self) -> None:
+        # Do not plant a bomb when the opponent is far away and cannot be killed.
         _, _, world2 = _make_world(
             pos=(2, 2),
             opp=(8, 8),
@@ -154,10 +138,8 @@ class TestBombStrategy(unittest.TestCase):
             has_bomb=True,
             t=8,
         )
-        # From (2, 2), (0, 0), (0, 1), (0, 2) are outside 3x3 blast of (2, 2)!
-        # Current reachable is small (cols 0..2, rows 0..2 = 9 cells); blast at (2, 2) clears 4 trails!
         decision = evaluate_bomb_options(world2, best_move_score=20.0)
-        self.assertIn(decision.countdown, (2, 3, 4, 5))
+        self.assertIsNone(decision.countdown)
 
     def test_search_escapes_ply2_bomb_detonation(self) -> None:
         # Bomb at (4, 4) placed at t=4 with cd=3 -> detonates at t=7 (turns_left=2 from t=5).
